@@ -1,0 +1,70 @@
+name: Build SunWire iOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Configure build
+        env:
+          CONFIG: ${{ secrets.IOS_CONFIG }}
+        run: |
+          python3 - <<'PYCODE'
+          import os,json,pathlib
+          config=json.loads(os.environ['CONFIG'])
+          for f in pathlib.Path('.').rglob('*'):
+              if f.suffix not in ['.swift','.plist','.yml'] or f.parts[0].startswith('.'): continue
+              s=f.read_text()
+              for k,v in config['values'].items():
+                  print('::add-mask::'+v)
+                  s=s.replace(k,v)
+              f.write_text(s)
+          PYCODE
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS Release app
+        run: |
+          xcodebuild \
+            -project SunWire.xcodeproj \
+            -scheme SunWire \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify Info.plist in built app
+        run: |
+          plutil -p build/Build/Products/Release-iphoneos/LemonWire.app/Info.plist | grep -E "NSAllowsArbitraryLoads|UIBackgroundModes|audio"
+
+      - name: Package LemonWire.ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/LemonWire.app Payload/
+          zip -r LemonWire.ipa Payload
+
+      - name: Protect package
+        env:
+          PACKAGE_KEY: ${{ fromJSON(secrets.IOS_CONFIG).key }}
+        run: $(brew --prefix openssl@3)/bin/openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PACKAGE_KEY -in LemonWire.ipa -out package.enc
+
+      - name: Upload LemonWire.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LemonWire-iOS-IPA
+          path: package.enc
+          retention-days: 1
